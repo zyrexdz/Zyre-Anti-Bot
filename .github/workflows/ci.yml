@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+
+      - name: Build all modules
+        run: mvn -B -q clean package
+
+      - name: Check the plugin jars were produced
+        run: |
+          test -f bukkit/target/ZAB-Bukkit-1.0.0.jar
+          test -f bungee/target/ZAB-Bungee-1.0.0.jar
+          echo "jars built"
