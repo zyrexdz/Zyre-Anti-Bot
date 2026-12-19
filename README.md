@@ -1,5 +1,7 @@
 # ZAB (Zyre Anti Bot)
 
+[![CI](https://github.com/zyrexdz/Zyre-Anti-Bot/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/zyrexdz/Zyre-Anti-Bot/actions/workflows/ci.yml)
+
 The best and strongest antibot protection for BungeeCord, Waterfall, Paper, and Spigot servers. Inspired by Sonar Antibot.
 
 <p align="center">
