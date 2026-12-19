@@ -28,6 +28,7 @@ public final class NettyHook {
     private static final String ACCEPTOR = "zab-acceptor";
     private static final String PROBE = "zab-probe";
     private static final int MAX_BUFFER = 4096;
+    private static final long HANDSHAKE_TIMEOUT_SECONDS = 5;
     private static final int WAIT = 0, PASS = 1, DROP = 2, RECONNECT = 3;
     private static final byte[] RECONNECT_KICK = loginDisconnect("{\"text\":\"ZAB Anti Bot\",\"bold\":true,\"color\":\"yellow\",\"extra\":["
             + "{\"text\":\"\\n\\nVerifying connection\\u2026\\n\",\"color\":\"gray\",\"bold\":false},"
@@ -56,7 +57,17 @@ public final class NettyHook {
             if (ch.pipeline().get(ACCEPTOR) != null) {
                 continue;
             }
-            ch.pipeline().addFirst(ACCEPTOR, acceptor);
+            final Channel target = ch;
+            Runnable install = () -> {
+                if (target.pipeline().get(ACCEPTOR) == null) {
+                    target.pipeline().addFirst(ACCEPTOR, acceptor);
+                }
+            };
+            if (ch.eventLoop().inEventLoop()) {
+                install.run();
+            } else {
+                ch.eventLoop().execute(install);
+            }
             hooked.add(ch);
             added++;
         }
@@ -65,8 +76,16 @@ public final class NettyHook {
 
     public synchronized void eject() {
         for (Channel ch : hooked) {
-            if (ch.pipeline().get(ACCEPTOR) != null) {
-                ch.pipeline().remove(ACCEPTOR);
+            final Channel target = ch;
+            Runnable uninstall = () -> {
+                if (target.pipeline().get(ACCEPTOR) != null) {
+                    target.pipeline().remove(ACCEPTOR);
+                }
+            };
+            if (ch.eventLoop().inEventLoop()) {
+                uninstall.run();
+            } else {
+                ch.eventLoop().execute(uninstall);
             }
         }
         hooked.clear();
@@ -107,15 +126,26 @@ public final class NettyHook {
                     ip = addr.toString();
                 }
                 boolean allowed = zab.connect(ip);
-                if (!allowed) {
-                    if (zab.isBarely() || zab.isPeak()) {
-                        ch.pipeline().addLast(PROBE, new Probe(ip, true));
-                    } else {
-                        ch.unsafe().closeForcibly();
-                        return;
+                final Channel target = ch;
+                final String remoteIp = ip;
+                final boolean permit = allowed;
+                Runnable attachProbe = () -> {
+                    if (!permit) {
+                        if (zab.isBarely() || zab.isPeak()) {
+                            if (target.pipeline().get(PROBE) == null) {
+                                target.pipeline().addLast(PROBE, new Probe(remoteIp, true));
+                            }
+                        } else {
+                            target.unsafe().closeForcibly();
+                        }
+                    } else if (target.pipeline().get(PROBE) == null) {
+                        target.pipeline().addLast(PROBE, new Probe(remoteIp, false));
                     }
+                };
+                if (ch.eventLoop().inEventLoop()) {
+                    attachProbe.run();
                 } else {
-                    ch.pipeline().addLast(PROBE, new Probe(ip, false));
+                    ch.eventLoop().execute(attachProbe);
                 }
             }
             ctx.fireChannelRead(msg);
@@ -148,7 +178,9 @@ public final class NettyHook {
                     } else {
                         pass(ctx);
                     }
-                }, 5, TimeUnit.SECONDS);
+                }, HANDSHAKE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            } else {
+                timeout = ctx.executor().schedule((Runnable) ctx::close, HANDSHAKE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
             }
             ctx.fireChannelActive();
         }
@@ -192,6 +224,9 @@ public final class NettyHook {
                 if (!done) {
                     inspectNonBlocking(buf);
                     if (done) {
+                        if (timeout != null) {
+                            timeout.cancel(false);
+                        }
                         ctx.pipeline().remove(this);
                     }
                 }
