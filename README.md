@@ -2,6 +2,12 @@
 
 A Minecraft Java Edition plugin for the public TCP listener on BungeeCord or a Bukkit-compatible server. It measures incoming connections before making admission decisions, bounds pending work, and asks unfamiliar players to reconnect during high traffic.
 
+<p align="center">
+  <img src="assets/proof.png" alt="ZAB in-game statistics showing a recorded peak above 300,000 connections per second" />
+  <br />
+  <em>In-game peak recorded before v1.1.0. Sustained capacity varies by server.</em>
+</p>
+
 ## Install
 
 1. Stop the server. Back up `plugins/ZAB` and the old JAR. Remove the old ZAB JAR from `plugins`.
