@@ -1,4 +1,4 @@
-# Zyre Anti Bot 1.1.0
+# Zyre Anti Bot 1.1.1
 
 A Minecraft Java Edition plugin for the public TCP listener on BungeeCord or a Bukkit-compatible server. It measures incoming connections before making admission decisions, bounds pending work, and asks unfamiliar players to reconnect during high traffic.
 
@@ -11,7 +11,7 @@ A Minecraft Java Edition plugin for the public TCP listener on BungeeCord or a B
 ## Install
 
 1. Stop the server. Back up `plugins/ZAB` and the old JAR. Remove the old ZAB JAR from `plugins`.
-2. Install **one** build on the public entry point. Use `ZAB-Bungee-1.1.0.jar` on BungeeCord or `ZAB-Bukkit-1.1.0.jar` on a standalone Paper or Spigot server. A plugin on a backend sees the proxy's socket addresses. Restrict backend access to your authorized proxy.
+2. Install **one** build on the public entry point. Use `ZAB-Bungee-1.1.1.jar` on BungeeCord or `ZAB-Bukkit-1.1.1.jar` on a standalone Paper or Spigot server. A plugin on a backend sees the proxy's socket addresses. Restrict backend access to your authorized proxy.
 3. Restart. Run `/zab stats` and confirm the listener count covers the expected public TCP listeners. Check the server list and a real login before opening to players. If listener discovery fails, the adapters retry and the HUD reports that stats are unavailable.
 4. Run `/zab verbose` for the action bar or `/zab verbose top` for a boss bar on compatible clients. Repeat to disable. Commands require `zab.admin`.
 
@@ -24,18 +24,18 @@ An existing configuration can be retained. The new limits default to automatic s
 | Label | What gets counted |
 |---|---|
 | CPS | Every accepted child channel seen by ZAB, including trusted, blocked and unclassified arrivals. |
-| Login | Handshakes requesting login or transfer, including inspected rejections. |
-| Start | Observed Login Start frames, counted before name checks. |
-| Ping | Server-list status intents and legacy pings. |
-| MOTD | Observed status requests and legacy pings. |
-| HS | Parsed modern handshakes. |
-| IP | Distinct remote addresses in the window. A question mark means the tracking budget was exhausted. |
-| Block | Admission denials, enforcement timeouts, invalid initial traffic and capacity rejections. Reconnect prompts have their own counter in stats. |
-| Unk | Connections where the probe finished or had to be skipped before intent could be identified. |
+| IPSEC | Distinct remote addresses in the window. A question mark means the tracking budget was exhausted. |
+| LOGINS | Handshakes requesting login or transfer, including inspected rejections. |
+| PINGS | Server-list status intents and legacy pings. |
+| MOTD'S | Observed status requests and legacy pings. |
+| HANDSHAKE/S | Parsed modern handshakes. |
+| BLOCKED | Admission denials, enforcement timeouts, invalid initial traffic and capacity rejections. Shown when nonzero. |
+
+`/zab stats` also reports Login Start frames, reconnect prompts and Unknown connections whose intent could not be identified.
 
 The time of each event is measured independently. An arrival and the corresponding login can fall in different seconds. In-flight connections may still be waiting for data. The byte count covers inspected initial buffers only. Some labels overlap and must not be added together.
 
-The plugin cannot count attempts stopped by the OS, host firewall, upstream provider or another proxy. Compare provider and host metrics separately. A rejected socket may never provide a handshake. In that case it is impossible to determine a login or ping. Use CPS and Unk together. Upstream traffic protection is needed if network bandwidth or TCP capacity is exhausted.
+The plugin cannot count attempts stopped by the OS, host firewall, upstream provider or another proxy. Compare provider and host metrics separately. A rejected socket may never provide a handshake. In that case it is impossible to determine a login or ping. Use CPS and Unknown together. Upstream traffic protection is needed if network bandwidth or TCP capacity is exhausted.
 
 ## Protection and configuration
 

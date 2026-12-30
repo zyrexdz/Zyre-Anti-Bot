@@ -3,6 +3,7 @@ package dev.zab.core;
 import static dev.zab.core.Traffic.*;
 
 import java.io.File;
+import java.text.NumberFormat;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -35,7 +36,7 @@ public final class Zab {
     private final boolean verifyAttack;
     private final AntiAfkBot antiAfk;
     private final Consumer<String> log;
-    private volatile String mode = "on", bar = "§7Starting counters";
+    private volatile String mode = "on", bar = buildBar(new long[LABEL.length], 0, false);
     private volatile boolean attack;
     private long lastBusy, lastNotice;
     private volatile long lastUpdate;
@@ -215,28 +216,33 @@ public final class Zab {
                 events.offer(PREFIX + "§bCPS peak §f" + announced);
             }
         }
-        long ips = gate.distinct(s.end);
-        bar =
-                "§bCPS §f"
-                        + r[CPS]
-                        + " §6Login §f"
-                        + r[LOGIN]
-                        + " §6Start §f"
-                        + r[START]
-                        + " §ePing §f"
-                        + r[STATUS]
-                        + " §dMOTD §f"
-                        + r[MOTD]
-                        + " §5HS §f"
-                        + r[HANDSHAKE]
-                        + " §aIP §f"
-                        + (ips < 0 ? "?" : Long.toString(ips))
-                        + " §cBlock §f"
-                        + r[BLOCKED]
-                        + " §7Unk §f"
-                        + r[UNKNOWN]
-                        + (attack ? " §c!" : "");
+        bar = buildBar(r, gate.distinct(s.end), attack);
         lastUpdate = s.end;
+    }
+
+    private static final ThreadLocal<NumberFormat> HUD_NUMBERS =
+            ThreadLocal.withInitial(() -> NumberFormat.getIntegerInstance(Locale.US));
+
+    private static String stat(String label, long value) {
+        if (value < 0) return label + ": §7?";
+        String color = value < 10 ? "§a" : value < 100 ? "§e" : value < 1000 ? "§6"
+                : value < 10000 ? "§c" : "§4";
+        return label + ": " + color + HUD_NUMBERS.get().format(value);
+    }
+
+    // Both platform adapters share the original boss bar and action bar layout.
+    static String buildBar(long[] r, long ips, boolean attack) {
+        StringBuilder sb = new StringBuilder(220).append(PREFIX)
+                .append(stat("§9CPS", r[CPS])).append(" §8• ")
+                .append(stat("§aIPSEC", ips)).append(" §8• ")
+                .append(stat("§6LOGINS", r[LOGIN])).append(" §8• ")
+                .append(stat("§ePINGS", r[STATUS])).append(" §8• ")
+                .append(stat("§dMOTD'S", r[MOTD])).append(" §8• ")
+                .append(stat("§5HANDSHAKE/S", r[HANDSHAKE]));
+        if (r[BLOCKED] > 0) sb.append(" §8• ").append(stat("§cBLOCKED", r[BLOCKED]));
+        if (attack) sb.append(" §8• §4§lATTACK");
+        else if (r[CPS] == 0 && ips == 0) sb.append(" §8• §5Waiting for attacks…");
+        return sb.toString();
     }
 
     public String actionBar() {

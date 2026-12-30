@@ -187,6 +187,26 @@ public class NettyHookTest {
     }
 
     @Test
+    public void originalHudLayoutAndColors() {
+        long[] rates = new long[LABEL.length];
+        assertEquals("§e§lZAB §8| §9CPS: §a0 §8• §aIPSEC: §a0 §8• §6LOGINS: §a0 §8• §ePINGS: §a0"
+                + " §8• §dMOTD'S: §a0 §8• §5HANDSHAKE/S: §a0 §8• §5Waiting for attacks…",
+                Zab.buildBar(rates, 0, false));
+        rates[CPS] = 300000;
+        rates[LOGIN] = 100;
+        rates[STATUS] = 10;
+        rates[MOTD] = 9;
+        rates[HANDSHAKE] = 1000;
+        rates[BLOCKED] = 299950;
+        rates[START] = 80;
+        rates[UNKNOWN] = 20;
+        assertEquals("§e§lZAB §8| §9CPS: §4300,000 §8• §aIPSEC: §410,000 §8• §6LOGINS: §6100"
+                + " §8• §ePINGS: §e10 §8• §dMOTD'S: §a9 §8• §5HANDSHAKE/S: §c1,000"
+                + " §8• §cBLOCKED: §4299,950 §8• §4§lATTACK",
+                Zab.buildBar(rates, 10000, true));
+    }
+
+    @Test
     public void capacityAndHudIncludeEveryArrival() throws Exception {
         NioEventLoopGroup group = new NioEventLoopGroup(1);
         Channel server =
@@ -212,12 +232,12 @@ public class NettyHookTest {
                 socket.setSoTimeout(2000);
                 assertEquals(-1, socket.getInputStream().read());
             }
-            for (int i = 0; i < 40 && !z.actionBar().contains("Unk §f1"); i++) Thread.sleep(10);
+            for (int i = 0; i < 40 && !z.actionBar().contains("§cBLOCKED: §a1"); i++) Thread.sleep(10);
             String hud = z.actionBar();
-            assertTrue(hud, hud.contains("CPS §f1"));
-            assertTrue(hud, hud.contains("Block §f1"));
-            assertTrue(hud, hud.contains("Unk §f1"));
-            assertTrue(hud, hud.contains("Login §f0"));
+            assertTrue(hud, hud.contains("§9CPS: §a1"));
+            assertTrue(hud, hud.contains("§cBLOCKED: §a1"));
+            assertTrue(hud, hud.contains("§6LOGINS: §a0"));
+            assertEquals(1, z.traffic.read().total[UNKNOWN]);
             assertEquals(1, z.traffic.read().total[CAPACITY]);
         } finally {
             hook.eject();
