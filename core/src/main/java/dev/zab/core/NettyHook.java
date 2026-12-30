@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.IntConsumer;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -31,14 +32,18 @@ public final class NettyHook {
         counts = zab.traffic;
     }
 
-    public synchronized int inject(Collection<?> listeners) {
+    public int inject(Collection<?> listeners) {
+        return inject(listeners, count -> {});
+    }
+
+    public synchronized int inject(Collection<?> listeners, IntConsumer onInstalled) {
         if (stopped) return 0;
         Object[] snapshot;
         synchronized (listeners) {
             snapshot = listeners.toArray();
         }
         channels.removeIf(c -> !c.isOpen());
-        int scheduled = 0;
+        List<Channel> targets = new ArrayList<>();
         for (Object value : snapshot) {
             if (value instanceof ChannelFuture) value = ((ChannelFuture) value).channel();
             if (!(value instanceof ServerChannel)) continue;
@@ -46,16 +51,27 @@ public final class NettyHook {
             if (!ch.isActive() || !ch.isRegistered() || ch.pipeline().get(ACCEPTOR) != null)
                 continue;
             channels.add(ch);
-            Runnable install =
-                    () -> {
-                        if (!stopped && ch.isActive() && ch.pipeline().get(ACCEPTOR) == null)
-                            ch.pipeline().addFirst(ACCEPTOR, acceptor);
-                    };
+            targets.add(ch);
+        }
+        AtomicInteger installed = new AtomicInteger();
+        AtomicInteger remaining = new AtomicInteger(targets.size());
+        for (Channel ch : targets) {
+            Runnable install = () -> {
+                try {
+                    if (!stopped && ch.isActive() && ch.pipeline().get(ACCEPTOR) == null) {
+                        ch.pipeline().addFirst(ACCEPTOR, acceptor);
+                        installed.incrementAndGet();
+                    }
+                } finally {
+                    if (remaining.decrementAndGet() == 0 && installed.get() > 0) {
+                        onInstalled.accept(installed.get());
+                    }
+                }
+            };
             if (ch.eventLoop().inEventLoop()) install.run();
             else ch.eventLoop().execute(install);
-            scheduled++;
         }
-        return scheduled;
+        return targets.size();
     }
 
     public synchronized void eject() {
@@ -67,15 +83,26 @@ public final class NettyHook {
     }
 
     private static byte[] disconnect() {
-        byte[] json =
-                "{\"text\":\"ZAB • Please wait two seconds, then reconnect to join.\",\"color\":\"yellow\"}"
-                        .getBytes(StandardCharsets.UTF_8);
+        String message = "{\"text\":\"ZAB Anti Bot\",\"bold\":true,\"color\":\"yellow\",\"extra\":["
+                + "{\"text\":\"\\n\\nVerifying connection\\u2026\\n\",\"color\":\"gray\",\"bold\":false},"
+                + "{\"text\":\"Please reconnect to join.\",\"color\":\"green\"}]}";
+        byte[] text = message.getBytes(StandardCharsets.UTF_8);
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        body.write(0);
+        writeVarInt(body, text.length);
+        body.write(text, 0, text.length);
         ByteArrayOutputStream frame = new ByteArrayOutputStream();
-        frame.write(json.length + 2);
-        frame.write(0);
-        frame.write(json.length);
-        frame.write(json, 0, json.length);
+        writeVarInt(frame, body.size());
+        frame.write(body.toByteArray(), 0, body.size());
         return frame.toByteArray();
+    }
+
+    private static void writeVarInt(ByteArrayOutputStream out, int value) {
+        while ((value & ~0x7F) != 0) {
+            out.write((value & 0x7F) | 0x80);
+            value >>>= 7;
+        }
+        out.write(value);
     }
 
     @ChannelHandler.Sharable

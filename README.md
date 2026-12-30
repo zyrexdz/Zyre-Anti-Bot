@@ -1,4 +1,4 @@
-# Zyre Anti Bot 1.1.1
+# Zyre Anti Bot 1.1.2
 
 A Minecraft Java Edition plugin for the public TCP listener on BungeeCord or a Bukkit-compatible server. It measures incoming connections before making admission decisions, bounds pending work, and asks unfamiliar players to reconnect during high traffic.
 
@@ -11,15 +11,17 @@ A Minecraft Java Edition plugin for the public TCP listener on BungeeCord or a B
 ## Install
 
 1. Stop the server. Back up `plugins/ZAB` and the old JAR. Remove the old ZAB JAR from `plugins`.
-2. Install **one** build on the public entry point. Use `ZAB-Bungee-1.1.1.jar` on BungeeCord or `ZAB-Bukkit-1.1.1.jar` on a standalone Paper or Spigot server. A plugin on a backend sees the proxy's socket addresses. Restrict backend access to your authorized proxy.
-3. Restart. Run `/zab stats` and confirm the listener count covers the expected public TCP listeners. Check the server list and a real login before opening to players. If listener discovery fails, the adapters retry and the HUD reports that stats are unavailable.
+2. Install **one** build on the public entry point. Use `ZAB-Bungee-1.1.2.jar` on BungeeCord or `ZAB-Bukkit-1.1.2.jar` on a standalone Paper or Spigot server. A plugin on a backend sees the proxy's socket addresses. Restrict backend access to your authorized proxy.
+3. Restart. Run `/zab stats full` and confirm the listener count covers the expected public TCP listeners. Check the server list and a real login before opening to players. If listener discovery fails, the adapters retry and the HUD reports that stats are unavailable.
 4. Run `/zab verbose` for the action bar or `/zab verbose top` for a boss bar on compatible clients. Repeat to disable. Commands require `zab.admin`.
 
 An existing configuration can be retained. The new limits default to automatic sizing when absent. The first save migrates plain IP lines in `verified.txt` to IP and expiration time. Keep a backup to roll back to 1.0.0. Verification now expires after 24 hours and is bounded to the smaller of the configured tracking budget and 65,536 addresses.
 
 ## What the live counters mean
 
-`/zab verbose` uses the last 20 completed 50 ms intervals. It refreshes about every 100 ms on BungeeCord and every two ticks on Bukkit. The plugin does not extrapolate bursts, smooth the counts, or apply a display cap. A delayed update cannot be guaranteed to reach an in-game client on time. `STALE` indicates an old snapshot. `/zab stats` shows rates, observed peaks and totals since startup. `/zab reset` only resets peaks.
+`/zab verbose` uses the last 20 completed 50 ms intervals. It refreshes about every 100 ms on BungeeCord and every two ticks on Bukkit. The plugin does not extrapolate bursts, smooth the counts, or apply a display cap. A delayed update cannot be guaranteed to reach an in-game client on time. `STALE` indicates an old snapshot. `/zab stats` shows the original colored rates and peaks. `/zab stats full` includes totals since startup and listener diagnostics. `/zab reset` only resets peaks.
+
+With verbose enabled, chat shows each new CPS, IPSEC, Logins, Pings, MOTD and Handshakes record at or above `min-peak`. Each message shows the previous and new value. The console also receives these announcements and the attack start and end messages.
 
 | Label | What gets counted |
 |---|---|
@@ -31,7 +33,7 @@ An existing configuration can be retained. The new limits default to automatic s
 | HANDSHAKE/S | Parsed modern handshakes. |
 | BLOCKED | Admission denials, enforcement timeouts, invalid initial traffic and capacity rejections. Shown when nonzero. |
 
-`/zab stats` also reports Login Start frames, reconnect prompts and Unknown connections whose intent could not be identified.
+`/zab stats full` also reports Login Start frames, reconnect prompts and Unknown connections whose intent could not be identified.
 
 The time of each event is measured independently. An arrival and the corresponding login can fall in different seconds. In-flight connections may still be waiting for data. The byte count covers inspected initial buffers only. Some labels overlap and must not be added together.
 

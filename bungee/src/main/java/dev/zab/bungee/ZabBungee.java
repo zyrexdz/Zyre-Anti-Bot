@@ -135,14 +135,14 @@ public final class ZabBungee extends Plugin implements Listener {
                 listeners = findListeners();
             }
             if (listeners == null || listeners.isEmpty()) throw new IllegalStateException("No proxy listeners");
-            int count = hook.inject(listeners);
-            if (count > 0) getLogger().info("Requested ZAB on " + count + " listener(s). Check /zab stats.");
+            hook.inject(listeners, count -> getLogger().info("Injected listener hook into " + count + " channel(s)."));
             hookFailed = false;
             discoveryRetries = 0;
             nextCheck = now + TimeUnit.SECONDS.toNanos(5);
         } catch (IllegalAccessException | RuntimeException err) {
             if (++discoveryRetries >= 4 && !hookFailed) {
-                getLogger().warning("ZAB listener unavailable, retrying: " + err.getMessage());
+                getLogger().warning(listeners == null || listeners.isEmpty()
+                        ? "Could not find proxy network listeners." : "Hook injection failed: " + err.getMessage());
                 hookFailed = true;
             }
             if (hookFailed) nextCheck = now + TimeUnit.SECONDS.toNanos(5);

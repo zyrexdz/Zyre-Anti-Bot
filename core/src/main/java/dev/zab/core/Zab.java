@@ -12,20 +12,20 @@ import java.util.function.IntSupplier;
 
 public final class Zab {
     public static final String PREFIX = "§e§lZAB §8| ";
-    private static final List<String> MODES = Arrays.asList("on", "off", "peak", "barely");
-    private static final List<String> COMMANDS =
-            Arrays.asList(
-                    "verbose",
-                    "stats",
-                    "reset",
-                    "unblock",
-                    "blacklist",
-                    "peak",
-                    "barely",
-                    "antiafk");
+    private static final List<String> MODES = Arrays.asList("on", "off", "barely", "peak");
+    private static final List<String> COMMANDS = Arrays.asList(
+            "verbose", "antiafk", "blacklist", "barely", "peak", "stats", "reset", "unblock");
+    // Distinct IPs are measured separately from the additive traffic counters.
+    private static final int IPSEC = LABEL.length;
+    private static final int[] SHOWN = {CPS, IPSEC, LOGIN, STATUS, MOTD, HANDSHAKE};
+    private static final String[] TITLES = {
+        "§9CPS", "§aIPSEC", "§6Logins", "§ePings", "§dMOTD", "§5Handshakes"
+    };
     private final ScheduledExecutorService ticker = executor("ZAB-Stats"),
             storage = executor("ZAB-Storage");
-    private final Queue<String> events = new ArrayBlockingQueue<>(64);
+    private final Queue<String> events = new ArrayBlockingQueue<>(2048);
+    private final Queue<String> console = new ArrayBlockingQueue<>(2048);
+    private final ScheduledExecutorService logger = executor("ZAB-Announcements");
     final Traffic traffic = new Traffic(System::nanoTime);
     final Admission gate;
     final AtomicInteger listeners = new AtomicInteger();
@@ -38,11 +38,11 @@ public final class Zab {
     private final Consumer<String> log;
     private volatile String mode = "on", bar = buildBar(new long[LABEL.length], 0, false);
     private volatile boolean attack;
-    private long lastBusy, lastNotice;
+    private long lastBusy;
     private volatile long lastUpdate;
     private volatile int blocks;
-    private final long[] peak = new long[LABEL.length];
-    private long announced;
+    private final long[] peak = new long[LABEL.length + 1];
+    private final long[] announced = new long[SHOWN.length];
 
     private static ScheduledExecutorService executor(String name) {
         return Executors.newSingleThreadScheduledExecutor(
@@ -104,12 +104,13 @@ public final class Zab {
 
     public void start() {
         verified.load();
+        logger.scheduleWithFixedDelay(this::flushConsole, 0, 50, TimeUnit.MILLISECONDS);
         ticker.scheduleAtFixedRate(
                 () -> {
                     try {
                         tick();
                     } catch (RuntimeException e) {
-                        log.accept("Stats error: " + e);
+                        log.accept("Tick error: " + e);
                     }
                 },
                 0,
@@ -122,6 +123,8 @@ public final class Zab {
 
     public void stop() {
         ticker.shutdownNow();
+        logger.execute(this::flushConsole);
+        logger.shutdown();
         antiAfk.stop();
         storage.execute(verified::save);
         storage.shutdown();
@@ -195,39 +198,70 @@ public final class Zab {
         return events.poll();
     }
 
+    private void emit(String line) {
+        String message = PREFIX + line;
+        // Bound the backlog if a server thread or console stalls. Never block the ticker.
+        enqueue(events, message);
+        enqueue(console, message);
+    }
+
+    private static void enqueue(Queue<String> queue, String message) {
+        if (!queue.offer(message)) {
+            queue.poll();
+            queue.offer(message);
+        }
+    }
+
+    void flushConsole() {
+        String line;
+        while ((line = console.poll()) != null) {
+            log.accept(line.replaceAll("§.", ""));
+        }
+    }
+
     private void tick() {
         Snapshot s = traffic.read();
-        long now = System.nanoTime();
         if (lastUpdate == s.end) return;
-        long[] r = s.rate;
+        updateDisplay(s.rate, gate.distinct(s.end), System.nanoTime());
+        lastUpdate = s.end;
+    }
+
+    void updateDisplay(long[] r, long ips, long now) {
         if (r[CPS] >= attackCps) lastBusy = now;
         boolean busy = lastBusy != 0 && now - lastBusy < cooldown;
         if (busy != attack) {
             attack = busy;
-            events.offer(PREFIX + (busy ? "§cHigh traffic" : "§aTraffic normal"));
+            if (!busy) emit("§aAttack ended.");
+            else if (isBlacklistOn() && verifyAttack)
+                emit("§cUnder attack, new players must reconnect to verify.");
+            else emit("§cUnder attack.");
         }
         synchronized (peak) {
-            for (int i = 0; i < peak.length; i++) peak[i] = Math.max(peak[i], r[i]);
-            if (peak[CPS] > announced
-                    && peak[CPS] >= minPeak
-                    && now - lastNotice >= 1_000_000_000L) {
-                announced = peak[CPS];
-                lastNotice = now;
-                events.offer(PREFIX + "§bCPS peak §f" + announced);
+            for (int i = 0; i < LABEL.length; i++) peak[i] = Math.max(peak[i], r[i]);
+            if (ips >= 0) peak[IPSEC] = Math.max(peak[IPSEC], ips);
+            for (int i = 0; i < SHOWN.length; i++) {
+                long high = peak[SHOWN[i]];
+                if (high > announced[i] && high >= minPeak) {
+                    emit(TITLES[i] + " §7peak: " + number(announced[i]) + " §7→ " + number(high));
+                    announced[i] = high;
+                }
             }
         }
-        bar = buildBar(r, gate.distinct(s.end), attack);
-        lastUpdate = s.end;
+        bar = buildBar(r, ips, attack);
     }
 
     private static final ThreadLocal<NumberFormat> HUD_NUMBERS =
             ThreadLocal.withInitial(() -> NumberFormat.getIntegerInstance(Locale.US));
 
     private static String stat(String label, long value) {
-        if (value < 0) return label + ": §7?";
+        return label + ": " + number(value);
+    }
+
+    private static String number(long value) {
+        if (value < 0) return "§7?";
         String color = value < 10 ? "§a" : value < 100 ? "§e" : value < 1000 ? "§6"
                 : value < 10000 ? "§c" : "§4";
-        return label + ": " + color + HUD_NUMBERS.get().format(value);
+        return color + HUD_NUMBERS.get().format(value);
     }
 
     // Both platform adapters share the original boss bar and action bar layout.
@@ -251,7 +285,40 @@ public final class Zab {
         return bar;
     }
 
+    private String modeLabel() {
+        switch (mode) {
+            case "off": return "§coff";
+            case "barely": return "§ebarely";
+            case "peak": return "§cpeak";
+            default: return "§aon";
+        }
+    }
+
+    private static String statLine(String title, long value, long high) {
+        return PREFIX + stat(title, value) + " §8(§7peak " + number(Math.max(value, high)) + "§8)";
+    }
+
     private List<String> stats() {
+        Snapshot s = traffic.read();
+        long ips = gate.distinct(s.end);
+        List<String> lines = new ArrayList<>(9);
+        synchronized (peak) {
+            for (int i = 0; i < SHOWN.length; i++) {
+                int metric = SHOWN[i];
+                long value = metric == IPSEC ? ips : s.rate[metric];
+                lines.add(statLine(TITLES[i], value, peak[metric]));
+            }
+            lines.add(statLine("§cBlocked", s.rate[BLOCKED], peak[BLOCKED]));
+        }
+        lines.add(PREFIX + stat("§7Bytes/s", s.rate[BYTES]));
+        lines.add(PREFIX + "§7Blacklist: " + modeLabel()
+                + " §8| §7Attack: " + (attack ? "§cyes" : "§ano")
+                + " §8| §7Blocked IPs: §f" + gate.blockCount()
+                + " §8| §7Verified IPs: §f" + verified.size());
+        return lines;
+    }
+
+    private List<String> detailedStats() {
         Snapshot s = traffic.read();
         List<String> lines = new ArrayList<>();
         lines.add(
@@ -298,34 +365,51 @@ public final class Zab {
         String message;
         switch (sub) {
             case "stats":
-                return stats();
+                return arg.equals("full") ? detailedStats() : stats();
             case "reset":
                 synchronized (peak) {
-                    System.arraycopy(traffic.read().rate, 0, peak, 0, peak.length);
-                    announced = peak[CPS];
+                    Snapshot s = traffic.read();
+                    System.arraycopy(s.rate, 0, peak, 0, s.rate.length);
+                    peak[IPSEC] = Math.max(0, gate.distinct(s.end));
+                    Arrays.fill(announced, 0);
                 }
-                message = "Peaks reset. Lifetime totals preserved.";
+                message = "§7Traffic peaks reset.";
                 break;
             case "blacklist":
-                if (MODES.contains(arg)) setMode(arg);
-                message = "Mode §f" + mode + " §7(on, peak, barely, off)";
+                if (!MODES.contains(arg)) {
+                    message = "§7Blacklist is currently " + modeLabel()
+                            + "§7. Usage: §f/zab blacklist <on|off|barely|peak>";
+                    break;
+                }
+                setMode(arg);
+                message = "§7Blacklist set to " + modeLabel();
+                if (isPeak()) message += " §7(instant peak tracking on).";
+                else if (isBarely()) message += " §7(packet probing on).";
+                else message += "§7.";
                 break;
             case "barely":
             case "peak":
                 if (arg.equals("on") || (arg.isEmpty() && !mode.equals(sub))) setMode(sub);
                 else if (mode.equals(sub) && (arg.equals("off") || arg.isEmpty())) setMode("on");
-                message = "Mode §f" + mode;
+                if (sub.equals("peak")) {
+                    message = isPeak() ? "§7Peak mode §aenabled §7(instant peak tracking on)."
+                            : "§7Peak mode §cdisabled§7.";
+                } else {
+                    message = isBarely() ? "§7Barely mode §aenabled §7(packet probing on)."
+                            : "§7Barely mode §cdisabled§7.";
+                }
                 break;
             case "unblock":
                 message =
                         arg.isEmpty()
-                                ? "/zab unblock <ip>"
-                                : (gate.unblock(arg) ? "Unblocked " : "No block for ") + arg;
+                                ? "§7Usage: §f/zab unblock <ip>"
+                                : gate.unblock(arg) ? "§aUnblocked §f" + arg
+                                        : "§f" + arg + " §7is not blocked.";
                 break;
             case "antiafk":
                 if (arg.equals("off")) return Collections.singletonList(antiAfk.stop());
                 if (arg.equals("status"))
-                    return Collections.singletonList(PREFIX + antiAfk.status());
+                    return Collections.singletonList(PREFIX + "§7Anti-AFK status: " + antiAfk.status());
                 int port = 0;
                 for (int i = 1; i < args.length; i++) {
                     if (args[i].equalsIgnoreCase("on")) continue;
@@ -343,14 +427,16 @@ public final class Zab {
                         arg.equals("on") || port > 0 ? antiAfk.start(port) : antiAfk.toggle());
             default:
                 return Arrays.asList(
-                        PREFIX + "/zab verbose [top|down] §7• live arrivals and intents",
-                        PREFIX + "/zab stats §7• rates, peaks, totals",
-                        PREFIX + "/zab reset §7• reset peaks",
-                        PREFIX + "/zab blacklist <on|peak|barely|off>",
-                        PREFIX + "/zab unblock <ip>",
-                        PREFIX + "/zab antiafk [on|off|status] [version]");
+                        PREFIX + "§f/zab verbose [top|down] §8- §7Toggle live HUD",
+                        PREFIX + "§f/zab blacklist <on|off|barely|peak> §8- §7Set blacklist mode",
+                        PREFIX + "§f/zab peak [on|off] §8- §7Toggle instant peak tracking",
+                        PREFIX + "§f/zab barely [on|off] §8- §7Toggle packet probing mode",
+                        PREFIX + "§f/zab antiafk [on|off|status] [version] §8- §7Manage Anti-AFK bot",
+                        PREFIX + "§f/zab stats §8- §7Show current rates and peaks",
+                        PREFIX + "§f/zab reset §8- §7Reset peak records",
+                        PREFIX + "§f/zab unblock <ip> §8- §7Unblock an IP address");
         }
-        return Collections.singletonList(PREFIX + "§7" + message);
+        return Collections.singletonList(PREFIX + message);
     }
 
     public static List<String> complete(String[] args) {
@@ -369,7 +455,7 @@ public final class Zab {
                     choices = Arrays.asList("top", "down");
                     break;
                 case "antiafk":
-                    choices = Arrays.asList("on", "off", "status");
+                    choices = Arrays.asList("on", "off", "status", "1.16.5", "1.20.4", "1.8.8");
                     break;
                 default:
                     return Collections.emptyList();

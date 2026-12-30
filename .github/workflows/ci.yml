@@ -25,6 +25,6 @@ jobs:
 
       - name: Check the plugin jars were produced
         run: |
-          test -f bukkit/target/ZAB-Bukkit-1.1.1.jar
-          test -f bungee/target/ZAB-Bungee-1.1.1.jar
+          test -f bukkit/target/ZAB-Bukkit-1.1.2.jar
+          test -f bungee/target/ZAB-Bungee-1.1.2.jar
           echo "jars built"

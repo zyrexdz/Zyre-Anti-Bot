@@ -106,11 +106,11 @@ public final class ZabBukkit extends JavaPlugin implements Listener, TabExecutor
                 listeners = findListeners();
             }
             if (listeners == null || listeners.isEmpty()) throw new IllegalStateException("No server listeners");
-            int count = hook.inject(listeners);
-            if (count > 0) getLogger().info("Requested ZAB on " + count + " listener(s). Check /zab stats.");
+            hook.inject(listeners, count -> getLogger().info("Injected listener hook into " + count + " channel(s)."));
             discoveryWarning = false;
         } catch (ReflectiveOperationException | RuntimeException err) {
-            if (!discoveryWarning) getLogger().warning("ZAB listener unavailable, retrying: " + err.getMessage());
+            if (!discoveryWarning) getLogger().warning(listeners == null || listeners.isEmpty()
+                    ? "Could not find server network listeners." : "Hook injection failed: " + err.getMessage());
             discoveryWarning = true;
             listeners = null;
         }

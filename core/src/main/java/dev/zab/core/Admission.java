@@ -208,6 +208,14 @@ final class Admission {
         return sum;
     }
 
+    int blockCount() {
+        int count = 0;
+        for (Shard shard : shards) {
+            synchronized (shard) { count += shard.blocks.size(); }
+        }
+        return count;
+    }
+
     int maintain(long now) {
         int n = 0;
         for (Shard s : shards)

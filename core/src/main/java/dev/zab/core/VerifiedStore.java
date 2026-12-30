@@ -74,7 +74,7 @@ final class VerifiedStore {
             order.clear();
             for (Map.Entry<String, Long> entry : byExpiry) order.add(entry.getKey());
         } catch (IOException e) {
-            log.accept("Could not load verified.txt: " + e.getMessage());
+            log.accept("Failed to load verified.txt: " + e.getMessage());
         }
     }
 
@@ -116,7 +116,7 @@ final class VerifiedStore {
             synchronized (this) {
                 dirty = true;
             }
-            log.accept("Could not save verified.txt: " + e.getMessage());
+            log.accept("Failed to save verified.txt: " + e.getMessage());
         }
     }
 }
