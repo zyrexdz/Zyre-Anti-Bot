@@ -1,158 +1,54 @@
-# ZAB (Zyre Anti Bot)
+# Zyre Anti Bot 1.1.0
 
-[![CI](https://github.com/zyrexdz/Zyre-Anti-Bot/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/zyrexdz/Zyre-Anti-Bot/actions/workflows/ci.yml)
+A Minecraft Java Edition plugin for the public TCP listener on BungeeCord or a Bukkit-compatible server. It measures incoming connections before making admission decisions, bounds pending work, and asks unfamiliar players to reconnect during high traffic.
 
-The best and strongest antibot protection for BungeeCord, Waterfall, Paper, and Spigot servers. Inspired by Sonar Antibot.
+## Install
 
-<p align="center">
-  <img src="assets/proof.png" alt="300k+ CPS Peak Proof" />
-</p>
+1. Stop the server. Back up `plugins/ZAB` and the old JAR. Remove the old ZAB JAR from `plugins`.
+2. Install **one** build on the public entry point. Use `ZAB-Bungee-1.1.0.jar` on BungeeCord or `ZAB-Bukkit-1.1.0.jar` on a standalone Paper or Spigot server. A plugin on a backend sees the proxy's socket addresses. Restrict backend access to your authorized proxy.
+3. Restart. Run `/zab stats` and confirm the listener count covers the expected public TCP listeners. Check the server list and a real login before opening to players. If listener discovery fails, the adapters retry and the HUD reports that stats are unavailable.
+4. Run `/zab verbose` for the action bar or `/zab verbose top` for a boss bar on compatible clients. Repeat to disable. Commands require `zab.admin`.
 
-If you run a Minecraft server, you know how annoying bot attacks are. Someone gets mad, grabs a free botting tool or proxy list, spams 50,000 fake accounts into your server, and suddenly your console is screaming, players are lagging out, or the whole server crashes.
+An existing configuration can be retained. The new limits default to automatic sizing when absent. The first save migrates plain IP lines in `verified.txt` to IP and expiration time. Keep a backup to roll back to 1.0.0. Verification now expires after 24 hours and is bounded to the smaller of the configured tracking budget and 65,536 addresses.
 
-ZAB is built to stop that completely.
+## What the live counters mean
 
-While normal antibot plugins wait until bots are already inside Minecraft to kick them, ZAB drops malicious connections the microsecond they touch your port. It has been tested and verified against brutal floods over 300,000 connections per second with zero server lag, keeping your server running at a solid 20.0 TPS while real players keep playing like nothing happened.
+`/zab verbose` uses the last 20 completed 50 ms intervals. It refreshes about every 100 ms on BungeeCord and every two ticks on Bukkit. The plugin does not extrapolate bursts, smooth the counts, or apply a display cap. A delayed update cannot be guaranteed to reach an in-game client on time. `STALE` indicates an old snapshot. `/zab stats` shows rates, observed peaks and totals since startup. `/zab reset` only resets peaks.
 
-Supports Minecraft 1.8 through 26.3+ on Java 8 to 25+.
+| Label | What gets counted |
+|---|---|
+| CPS | Every accepted child channel seen by ZAB, including trusted, blocked and unclassified arrivals. |
+| Login | Handshakes requesting login or transfer, including inspected rejections. |
+| Start | Observed Login Start frames, counted before name checks. |
+| Ping | Server-list status intents and legacy pings. |
+| MOTD | Observed status requests and legacy pings. |
+| HS | Parsed modern handshakes. |
+| IP | Distinct remote addresses in the window. A question mark means the tracking budget was exhausted. |
+| Block | Admission denials, enforcement timeouts, invalid initial traffic and capacity rejections. Reconnect prompts have their own counter in stats. |
+| Unk | Connections where the probe finished or had to be skipped before intent could be identified. |
 
-## Why ZAB is the Best Protection
+The time of each event is measured independently. An arrival and the corresponding login can fall in different seconds. In-flight connections may still be waiting for data. The byte count covers inspected initial buffers only. Some labels overlap and must not be added together.
 
-* **Crushes 300k+ CPS Floods**: Drops blocked bot sockets instantly before your server even has to process them. Zero CPU waste, zero memory leaks, zero lag.
-* **Smart Reconnect Shield**: When an attack hits, ZAB makes joining players reconnect once. Real players get in with one quick click and never get asked again, while automated bot scripts fail immediately because they cannot handle the reconnect check.
-* **20.0 TPS All Day**: Malicious connections are dropped so early at the network layer that your server never breaks a sweat. Your players won't even notice someone is trying to take your server down.
-* **Instant IP Blacklisting**: Any IP that spams connections gets banned on the spot before it can do damage.
-* **Linux Auto-Tuning**: Automatically unlocks your system's open file limits on Linux so your server will not crash when thousands of connections flood in at once.
-* **Live Attack HUD**: Want to see your defense in action? Turn on the HUD and watch attacks get blocked live on your screen.
+The plugin cannot count attempts stopped by the OS, host firewall, upstream provider or another proxy. Compare provider and host metrics separately. A rejected socket may never provide a handshake. In that case it is impossible to determine a login or ping. Use CPS and Unk together. Upstream traffic protection is needed if network bandwidth or TCP capacity is exhausted.
 
-## Quick Setup
+## Protection and configuration
 
-1. Download the jar for your server from [Releases](https://github.com/zyrexdz/Zyre-Anti-Bot/releases/latest):
-   * **BungeeCord / Waterfall**: `ZAB-Bungee-1.0.0.jar`
-   * **Paper / Spigot**: `ZAB-Bukkit-1.0.0.jar`
-2. Drop the jar into your `plugins` folder and restart your server.
-3. That is it. ZAB is active and protecting your server immediately with default settings.
-4. (Optional) Run `/zab verbose top` or `/zab verbose down` in-game if you want to watch the attack stats live on your screen.
+Leave `blacklist-mode` on `"on"` for normal service. `/zab blacklist <on|peak|barely|off>` changes it at runtime. `/zab peak` and `/zab barely` are shortcuts. All modes have the same raw arrival counters. Rejected connections use a separate bounded inspection pool and never go to Minecraft's initializer. Normal mode allows 300 ms to inspect them. Diagnostic modes allow 1 second. Excess rejections close immediately. Off mode observes and forwards passively.
 
-## Commands
+- `max-tracked-ips` and `max-pending-handshakes` default to 0 for automatic sizing. For a small host, keep automatic limits and watch memory and legitimate joins. For larger networks, monitor each public proxy separately. The caps are per JVM. Address tracking uses 64 independent partitions. A full partition can refuse new addresses before the overall maximum. Active inspection is limited to 8 KiB of retained initial data per pending channel, with a five-second normal deadline. Rejected inspection slots are a quarter of the normal budget.
+- `max-connections-per-ip` defaults to 6 per one-second window and `block-minutes` defaults to 5. Shared addresses can be affected. `/zab unblock <ip>` clears a block and resets that address's counter. Only add infrastructure you control to `trusted-ips`. Trusted connections remain counted.
+- `attack-cps` defaults to 40. This triggers elevated protection. `attack-end-seconds` defaults to 10. Under elevated protection, separate refillable budgets limit login and status work sent onward. Login allowance per second is one quarter of the pending budget with a minimum of 32. Status allowance is the pending budget with a minimum of 128. Each budget allows an initial burst of the same size. Monitor capacity drops and legitimate joins before changing limits.
+- `attack-verify` defaults to true. A reconnect after approximately two seconds can permit a join. Successful joins refresh verification. This is a friction check and cannot prove human identity. `min-peak` only affects peak notifications.
+- ZAB leaves host networking and logging settings alone. Set file limits and network policies at the host level.
 
-All commands need the `zab.admin` permission (server OPs have it automatically).
+## Compatibility and tests
 
-### `/zab blacklist <on|off|barely|peak>`
-Controls how aggressively ZAB defends your server against incoming connections:
-* `on`: The recommended default protection mode. Instantly drops blocked IPs before reading any Minecraft data. Gives you maximum protection and saves the most CPU during attacks.
-* `peak`: High-speed attack mode. Checks incoming traffic every 50 milliseconds to catch sudden bursts immediately, showing you real peak numbers in chat right before an attack can freeze the server. It also reads packet headers so you can see what blocked bots were trying to do.
-* `barely`: Packet inspection mode. Reads the first few bytes of blocked connections to see whether bots were trying to ping, query the MOTD, or log in before dropping them. Great for logging full attack details.
-* `off`: Turns off blocking. Only counts traffic without stopping anyone (not recommended during attacks).
+Handshake and initial login tests cover 54 Java protocol IDs from 1.7.2 to 26.4.1, including transfers on supported versions. Actual playable versions depend on the proxy, server and translation plugins. The plugin does not translate protocols. Legacy ping recognition does not provide pre-1.7 gameplay support. Bedrock UDP traffic and native Velocity deployments are outside these two adapters. BungeeCord's standard 1.8 and newer client range applies on the tested build. Verify any special proxy headers or nonstandard login formats separately.
 
-### `/zab unblock <ip>`
-Immediately unblocks an IP address if a player or staff member got blocked by mistake during a heavy attack.
+The optional `/zab antiafk [on|off|status] [version]` client is separate from protection. Leave it off unless your host permits it. Its gameplay packet mappings have not been validated for all releases. Automatic AuthMe chat commands are limited to protocol 758 and earlier.
 
-### `/zab stats`
-Prints your current traffic rates, how many bot connections have been blocked, and your all-time peak attack records in chat.
+Version references include the [Mojang Java manifest](https://piston-meta.mojang.com/mc/game/version_manifest_v2.json), [BungeeCord protocol constants](https://github.com/SpigotMC/BungeeCord/blob/master/protocol/src/main/java/net/md_5/bungee/protocol/ProtocolConstants.java), [BungeeCord login layout](https://github.com/SpigotMC/BungeeCord/blob/master/protocol/src/main/java/net/md_5/bungee/protocol/packet/LoginRequest.java) and [PrismarineJS protocol data](https://github.com/PrismarineJS/minecraft-data/blob/master/data/pc/common/protocolVersions.json).
 
-### `/zab reset`
-Resets all peak records back to current rates so you can test how well ZAB holds up against a new attack from scratch.
+Build with Maven 3.9 and JDK 17 using `mvn clean package`. The JARs in `bukkit/target` and `bungee/target` target Java 8 bytecode. Use the Java runtime required by your server. Tests use local memory, temporary files and a loopback listener. No sustained production CPS rating is claimed.
 
-### `/zab verbose [top|down]`
-Turns on an on-screen live HUD so you can watch incoming attacks get blocked in real time.
-* `/zab verbose top`: Shows a BossBar at the top of your screen.
-* `/zab verbose down`: Shows stats right above your hotbar on the Action Bar.
-* Running it again or typing just `/zab verbose` turns it off.
-* Metrics are color-coded so you can spot attacks at a glance: CPS is blue, IPSEC is green, Logins are orange, Pings are yellow, MOTD is pink, Handshakes are purple, and Blocked is red. The numbers dynamically change from green to yellow, orange, and red depending on attack intensity.
-
-### `/zab antiafk [on|off|status] [version]`
-Spawns a fake local player named `ZABAFK` on localhost to keep your server alive.
-* Why use this: Many free or budget hosts put servers to sleep or shut them down completely when zero players are online. Running this keeps 1 player connected so your server stays online 24/7.
-* Automatically jumps and looks around every 2 seconds so anti-AFK plugins do not kick it.
-* Supports custom versions like `/zab antiafk 1.20.4` or `/zab antiafk 26.3`, or leave it on auto.
-* If your server uses a login plugin like AuthMe, set `antiafk-password` in `config.yml` and the bot will automatically log in.
-
-### `/zab peak [on|off]`
-Quick shortcut to toggle peak detection mode on or off without typing the whole command.
-
-### `/zab barely [on|off]`
-Quick shortcut to toggle packet probing mode on or off without typing the whole command.
-
-## Config
-
-Located in `plugins/ZAB/config.yml`:
-
-```yaml
-# Blacklist mode on startup: on, peak, barely, or off
-blacklist-mode: "on"
-
-# How many connections a single IP can make per second before getting blocked
-max-connections-per-ip: 6
-
-# How long a blocked IP stays blacklisted (in minutes)
-block-minutes: 5
-
-# Connections per second that trigger attack mode
-attack-cps: 40
-attack-end-seconds: 10
-
-# Ask new players to rejoin once during attacks to verify they are real
-attack-verify: true
-
-# Minimum peak number to announce in chat
-min-peak: 3
-
-# Whitelisted IPs (put your proxy IP here if running on a backend Spigot)
-trusted-ips:
-  - 127.0.0.1
-
-# Anti-AFK bot settings
-antiafk-port: 0
-antiafk-version: "auto"
-antiafk-password: "" # AuthMe password if needed
-```
-
-## For Nerds
-
-This section covers the low-level technical architecture for developers and sysadmins.
-
-### 1. Raw Socket Interception
-Most antibot plugins hook into Minecraft events (`AsyncPlayerPreLoginEvent`, `LoginEvent`) or place handlers inside the client pipeline. By that time, Netty has already allocated channel pipelines, ByteBuf buffers, VarInt length decoders, and Minecraft packet decoders, consuming CPU cycles for every malicious connection.
-
-ZAB uses reflection on startup to locate the server listening channels (`ServerConnection` on Spigot, `NettyServerConnection` on BungeeCord) and injects a custom `ChannelInboundHandlerAdapter` (`zab-acceptor`) at index 0 of the `ServerSocketChannel`. It also bumps `SO_BACKLOG` to 65535.
-
-When a client connects, the OS kernel completes the TCP three-way handshake and hands the newly accepted socket to Netty. ZAB intercepts the child channel before Bungee or Spigot registers any client pipeline handlers:
-* In `on` mode: If the IP is blacklisted or exceeds rate limits, ZAB calls `ch.unsafe().closeForcibly()` immediately. The socket is terminated at the kernel layer without allocating ByteBuf memory or registering Minecraft decoders.
-* In `barely` and `peak` modes: ZAB attaches a minimal `Probe` handler. It reads the raw initial VarInt header, determines the handshake state (status ping vs login), increments thread-local protocol counters, and immediately closes the connection in a `finally` block before passing it down the pipeline.
-
-### 2. 100% Discrete Circular Telemetry
-Standard connection monitoring often divides packet counts by elapsed nanoseconds to extrapolate an "instantaneous rate". Under sudden bursts, tiny time deltas cause massive false readings.
-
-ZAB uses a fixed circular ring buffer of 20 discrete buckets (50 milliseconds per bucket = 1,000ms sliding window). Each Netty worker thread writes to an array of 8 monotonic counters inside a `FastThreadLocal` with zero lock contention. A dedicated single-threaded ticker drains monotonic deltas every 50ms and slides the bucket array. The current rate is the direct integer sum of the 20 buckets. Peak checks run every 50ms, allowing peak announcements to trigger immediately before a server can freeze or crash.
-
-### 3. Reconnection Verification
-When connection rates exceed `attack-cps`, attack mode activates. Connections from IPs not present in `verified.txt` receive a raw `LoginDisconnect` packet with a reconnect prompt. If the IP reconnects between 1.5 seconds and 60 seconds, ZAB marks the IP as verified and saves it to disk (autosaved every 60 seconds). Because bot scripts rarely handle stateful reconnect logic, attacks are absorbed while real players rejoin seamlessly.
-
-### 4. Linux Kernel & File Descriptor Optimization
-On Linux startup, ZAB reads `/proc/self/limits`. If the process soft limit for open files (`nofile`) is lower than the host hard limit, ZAB invokes `prlimit` on its own PID to unlock the full hard limit ceiling without needing root privileges. If root access is detected, it automatically writes optimal TCP parameters to `/proc/sys/net/core/somaxconn` (65535), `tcp_max_syn_backlog` (65535), `tcp_tw_reuse` (1), and `tcp_fin_timeout` (15).
-
-### 5. Multi-Version Protocol Engine
-The built-in Anti-AFK client handles Minecraft protocol states from 1.8 (protocol 47) up through 26.3 (protocol 777). It implements VarInt frame encoding, zlib packet compression, server teleport confirmation, keep-alive responses, position/rotation packets, and automatic protocol fallback detection based on server ping responses and disconnect messages.
-
-## Building
-
-Needs Java 8+ and Maven.
-
-```bash
-# Windows
-build.bat
-
-# Linux / macOS
-mvn clean package
-```
-
-Jars will be in `bungee/target/` and `bukkit/target/`.
-
-## Credits
-
-Inspired by **Sonar Antibot**.
-
-## License
-
-[MIT](LICENSE)
+MIT license. See `LICENSE`.

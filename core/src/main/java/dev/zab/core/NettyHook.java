@@ -1,204 +1,220 @@
 package dev.zab.core;
 
+import static dev.zab.core.Traffic.*;
+
 import io.netty.buffer.ByteBuf;
-import io.netty.buffer.CompositeByteBuf;
 import io.netty.buffer.Unpooled;
-import io.netty.channel.Channel;
-import io.netty.channel.ChannelFuture;
-import io.netty.channel.ChannelFutureListener;
-import io.netty.channel.ChannelHandler;
-import io.netty.channel.ChannelHandlerContext;
-import io.netty.channel.ChannelInboundHandlerAdapter;
-import io.netty.channel.ChannelOption;
+import io.netty.channel.*;
 
 import java.io.ByteArrayOutputStream;
-import java.net.InetAddress;
-import java.net.InetSocketAddress;
-import java.net.SocketAddress;
+import java.net.*;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Set;
+import java.util.*;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public final class NettyHook {
-    private static final String ACCEPTOR = "zab-acceptor";
-    private static final String PROBE = "zab-probe";
-    private static final int MAX_BUFFER = 4096;
-    private static final long HANDSHAKE_TIMEOUT_SECONDS = 5;
-    private static final int WAIT = 0, PASS = 1, DROP = 2, RECONNECT = 3;
-    private static final byte[] RECONNECT_KICK = loginDisconnect("{\"text\":\"ZAB Anti Bot\",\"bold\":true,\"color\":\"yellow\",\"extra\":["
-            + "{\"text\":\"\\n\\nVerifying connection\\u2026\\n\",\"color\":\"gray\",\"bold\":false},"
-            + "{\"text\":\"Please reconnect to join.\",\"color\":\"green\"}]}");
-
+    private static final String ACCEPTOR = "zab-acceptor", PROBE = "zab-probe";
+    private static final int MAX = 8192, WAIT = 0, PASS = 1, DROP = 2, RECONNECT = 3;
+    private static final byte[] REJOIN_PACKET = disconnect();
     private final Zab zab;
+    private final Traffic counts;
     private final Acceptor acceptor = new Acceptor();
-    private final Set<Channel> hooked = new HashSet<>();
+    private final Set<Channel> channels = new HashSet<>();
+    private final AtomicInteger inspecting = new AtomicInteger();
+    private volatile boolean stopped;
 
     public NettyHook(Zab zab) {
         this.zab = zab;
+        counts = zab.traffic;
     }
 
     public synchronized int inject(Collection<?> listeners) {
-        List<Object> copy;
+        if (stopped) return 0;
+        Object[] snapshot;
         synchronized (listeners) {
-            copy = new ArrayList<>(listeners);
+            snapshot = listeners.toArray();
         }
-        int added = 0;
-        for (Object o : copy) {
-            Channel ch = o instanceof ChannelFuture ? ((ChannelFuture) o).channel() : (Channel) o;
-            try {
-                ch.config().setOption(ChannelOption.SO_BACKLOG, 65535);
-            } catch (Throwable ignored) {
-            }
-            if (ch.pipeline().get(ACCEPTOR) != null) {
+        channels.removeIf(c -> !c.isOpen());
+        int scheduled = 0;
+        for (Object value : snapshot) {
+            if (value instanceof ChannelFuture) value = ((ChannelFuture) value).channel();
+            if (!(value instanceof ServerChannel)) continue;
+            Channel ch = (Channel) value;
+            if (!ch.isActive() || !ch.isRegistered() || ch.pipeline().get(ACCEPTOR) != null)
                 continue;
-            }
-            final Channel target = ch;
-            Runnable install = () -> {
-                if (target.pipeline().get(ACCEPTOR) == null) {
-                    target.pipeline().addFirst(ACCEPTOR, acceptor);
-                }
-            };
-            if (ch.eventLoop().inEventLoop()) {
-                install.run();
-            } else {
-                ch.eventLoop().execute(install);
-            }
-            hooked.add(ch);
-            added++;
+            channels.add(ch);
+            Runnable install =
+                    () -> {
+                        if (!stopped && ch.isActive() && ch.pipeline().get(ACCEPTOR) == null)
+                            ch.pipeline().addFirst(ACCEPTOR, acceptor);
+                    };
+            if (ch.eventLoop().inEventLoop()) install.run();
+            else ch.eventLoop().execute(install);
+            scheduled++;
         }
-        return added;
+        return scheduled;
     }
 
     public synchronized void eject() {
-        for (Channel ch : hooked) {
-            final Channel target = ch;
-            Runnable uninstall = () -> {
-                if (target.pipeline().get(ACCEPTOR) != null) {
-                    target.pipeline().remove(ACCEPTOR);
-                }
-            };
-            if (ch.eventLoop().inEventLoop()) {
-                uninstall.run();
-            } else {
-                ch.eventLoop().execute(uninstall);
-            }
+        stopped = true;
+        for (Channel ch : channels) {
+            if (ch.pipeline().get(ACCEPTOR) == acceptor) ch.pipeline().remove(ACCEPTOR);
         }
-        hooked.clear();
+        channels.clear();
     }
 
-    private static byte[] loginDisconnect(String json) {
-        byte[] text = json.getBytes(StandardCharsets.UTF_8);
-        ByteArrayOutputStream body = new ByteArrayOutputStream();
-        body.write(0x00);
-        writeVarInt(body, text.length);
-        body.write(text, 0, text.length);
+    private static byte[] disconnect() {
+        byte[] json =
+                "{\"text\":\"ZAB • Please wait two seconds, then reconnect to join.\",\"color\":\"yellow\"}"
+                        .getBytes(StandardCharsets.UTF_8);
         ByteArrayOutputStream frame = new ByteArrayOutputStream();
-        writeVarInt(frame, body.size());
-        frame.write(body.toByteArray(), 0, body.size());
+        frame.write(json.length + 2);
+        frame.write(0);
+        frame.write(json.length);
+        frame.write(json, 0, json.length);
         return frame.toByteArray();
-    }
-
-    private static void writeVarInt(ByteArrayOutputStream out, int v) {
-        while ((v & ~0x7F) != 0) {
-            out.write((v & 0x7F) | 0x80);
-            v >>>= 7;
-        }
-        out.write(v);
     }
 
     @ChannelHandler.Sharable
     private final class Acceptor extends ChannelInboundHandlerAdapter {
         @Override
+        public void handlerAdded(ChannelHandlerContext ctx) {
+            zab.listeners.incrementAndGet();
+        }
+
+        @Override
+        public void handlerRemoved(ChannelHandlerContext ctx) {
+            zab.listeners.decrementAndGet();
+        }
+
+        @Override
         public void channelRead(ChannelHandlerContext ctx, Object msg) {
-            if (msg instanceof Channel) {
-                Channel ch = (Channel) msg;
-                SocketAddress addr = ch.remoteAddress();
-                String ip = "";
-                if (addr instanceof InetSocketAddress) {
-                    InetAddress ia = ((InetSocketAddress) addr).getAddress();
-                    ip = ia != null ? ia.getHostAddress() : ((InetSocketAddress) addr).getHostString();
-                } else if (addr != null) {
-                    ip = addr.toString();
+            if (!(msg instanceof Channel) || stopped) {
+                ctx.fireChannelRead(msg);
+                return;
+            }
+            counts.count(CPS);
+            Channel child = (Channel) msg;
+            SocketAddress raw = child.remoteAddress();
+            InetAddress addr =
+                    raw instanceof InetSocketAddress
+                            ? ((InetSocketAddress) raw).getAddress()
+                            : null;
+            String ip = addr == null ? String.valueOf(raw) : addr.getHostAddress();
+            boolean allowed = zab.admit(ip);
+            if (!allowed) {
+                // Isolate rejected connections. They never reach Minecraft's initializer.
+                if (inspecting.incrementAndGet() > zab.gate.inspectionLimit) {
+                    inspecting.decrementAndGet();
+                    counts.count(UNKNOWN);
+                    child.unsafe().closeForcibly();
+                    return;
                 }
-                boolean allowed = zab.connect(ip);
-                final Channel target = ch;
-                final String remoteIp = ip;
-                final boolean permit = allowed;
-                Runnable attachProbe = () -> {
-                    if (!permit) {
-                        if (zab.isBarely() || zab.isPeak()) {
-                            if (target.pipeline().get(PROBE) == null) {
-                                target.pipeline().addLast(PROBE, new Probe(remoteIp, true));
-                            }
-                        } else {
-                            target.unsafe().closeForcibly();
-                        }
-                    } else if (target.pipeline().get(PROBE) == null) {
-                        target.pipeline().addLast(PROBE, new Probe(remoteIp, false));
-                    }
-                };
-                if (ch.eventLoop().inEventLoop()) {
-                    attachProbe.run();
+            } else if (!zab.gate.acquire()) {
+                counts.count(UNKNOWN);
+                if (zab.checks(ip)) {
+                    counts.count(BLOCKED);
+                    counts.count(CAPACITY);
+                    child.unsafe().closeForcibly();
                 } else {
-                    ch.eventLoop().execute(attachProbe);
+                    counts.count(PASSED);
+                    ctx.fireChannelRead(msg);
                 }
+                return;
+            }
+            Probe probe = new Probe(ip, !allowed, !zab.checks(ip));
+            try {
+                // The normal child has no event loop until the server registers it.
+                child.pipeline().addLast(PROBE, probe);
+                child.closeFuture().addListener(probe.closeListener);
+                if (!allowed) {
+                    ctx.channel()
+                            .eventLoop()
+                            .register(child)
+                            .addListener(
+                                    (ChannelFutureListener)
+                                            f -> {
+                                                if (!f.isSuccess()) {
+                                                    probe.finish();
+                                                    child.unsafe().closeForcibly();
+                                                }
+                                            });
+                    return;
+                }
+            } catch (RuntimeException failure) {
+                probe.finish();
+                child.unsafe().closeForcibly();
+                ctx.fireExceptionCaught(failure);
+                return;
             }
             ctx.fireChannelRead(msg);
         }
     }
 
-    private final class Probe extends ChannelInboundHandlerAdapter {
+    final class Probe extends ChannelInboundHandlerAdapter {
         private final String ip;
-        private final boolean blocked;
-        private CompositeByteBuf held;
-        private ScheduledFuture<?> timeout;
-        private int pos;
-        private int state;
-        private int vi;
-        private boolean done;
+        private final boolean blocked, passive;
+        private final AtomicBoolean finished = new AtomicBoolean();
+        private final ChannelFutureListener closeListener = f -> finish();
+        private ScheduledFuture<?> timer;
+        private ByteBuf held;
+        private boolean classified, terminal;
+        private int state, pos, value;
 
-        Probe(String ip, boolean blocked) {
+        Probe(String ip, boolean blocked, boolean passive) {
             this.ip = ip;
             this.blocked = blocked;
+            this.passive = passive;
+        }
+
+        void finish() {
+            if (!finished.compareAndSet(false, true)) return;
+            if (!classified) counts.count(UNKNOWN);
+            if (blocked) inspecting.decrementAndGet();
+            else zab.gate.inFlight.decrementAndGet();
         }
 
         @Override
         public void channelActive(ChannelHandlerContext ctx) {
-            if (blocked) {
-                timeout = ctx.executor().schedule((Runnable) ctx::close, 1, TimeUnit.SECONDS);
-            } else if (zab.isBlacklistOn() && zab.checks(ip)) {
-                timeout = ctx.executor().schedule(() -> {
-                    if (zab.isBlacklistOn() && zab.checks(ip)) {
-                        ctx.close();
-                    } else {
-                        pass(ctx);
-                    }
-                }, HANDSHAKE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-            } else {
-                timeout = ctx.executor().schedule((Runnable) ctx::close, HANDSHAKE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-            }
+            timer =
+                    ctx.executor()
+                            .schedule(
+                                    () -> {
+                                        if (terminal) return;
+                                        if (!blocked && (passive || !zab.checks(ip) || stopped))
+                                            pass(ctx, null);
+                                        else {
+                                            if (!blocked) {
+                                                counts.count(TIMEOUT);
+                                                counts.count(BLOCKED);
+                                            }
+                                            terminal = true;
+                                            ctx.close();
+                                        }
+                                    },
+                                    blocked ? (zab.isPeak() || zab.isBarely() ? 1000 : 300) : 5000,
+                                    TimeUnit.MILLISECONDS);
             ctx.fireChannelActive();
         }
 
         @Override
         public void handlerRemoved(ChannelHandlerContext ctx) {
-            if (timeout != null) {
-                timeout.cancel(false);
-            }
+            ctx.channel().closeFuture().removeListener(closeListener);
+            if (timer != null) timer.cancel(false);
             if (held != null) {
                 held.release();
                 held = null;
             }
+            finish();
         }
 
         @Override
         public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
-            ctx.close();
+            if (passive) ctx.fireExceptionCaught(cause);
+            else ctx.close();
         }
 
         @Override
@@ -207,420 +223,156 @@ public final class NettyHook {
                 ctx.fireChannelRead(msg);
                 return;
             }
-            ByteBuf buf = (ByteBuf) msg;
-            zab.addBytes(buf.readableBytes());
-
-            if (blocked) {
-                try {
-                    inspectHandshake(buf);
-                } finally {
-                    buf.release();
+            ByteBuf data = (ByteBuf) msg;
+            if (terminal) {
+                data.release();
+                return;
+            }
+            counts.add(BYTES, data.readableBytes());
+            if (!blocked && !passive && (!zab.checks(ip) || stopped)) {
+                pass(ctx, data);
+                return;
+            }
+            int copied = 0;
+            ByteBuf input;
+            if (held == null) input = data.slice();
+            else {
+                copied = Math.min(data.readableBytes(), MAX - held.writerIndex());
+                held.writeBytes(data, data.readerIndex(), copied);
+                input = held;
+            }
+            int verdict = parse(input);
+            if (verdict == WAIT && input.readableBytes() >= MAX) verdict = DROP;
+            if (verdict == WAIT) {
+                if (held == null) {
+                    held = ctx.alloc().buffer(Math.max(64, input.readableBytes()), MAX);
+                    held.writeBytes(input, 0, input.readableBytes());
+                }
+                if (passive) ctx.fireChannelRead(data);
+                else data.release();
+                return;
+            }
+            if (passive) {
+                pass(ctx, data);
+                return;
+            }
+            if (verdict == PASS && !blocked) {
+                if (!zab.canForward(state == 2)) {
+                    counts.count(BLOCKED);
+                    counts.count(CAPACITY);
+                    terminal = true;
+                    data.release();
                     ctx.close();
+                    return;
                 }
+                if (copied > 0) data.skipBytes(copied);
+                pass(ctx, data);
                 return;
             }
-
-            if (!zab.isBlacklistOn()) {
-                if (!done) {
-                    inspectNonBlocking(buf);
-                    if (done) {
-                        if (timeout != null) {
-                            timeout.cancel(false);
-                        }
-                        ctx.pipeline().remove(this);
-                    }
-                }
-                ctx.fireChannelRead(buf);
-                return;
-            }
-
-            if (held == null) {
-                held = ctx.alloc().compositeBuffer();
-            }
-            held.addComponent(true, buf);
-
-            int verdict = parse();
-            if (verdict == WAIT && held.readableBytes() > MAX_BUFFER) {
-                verdict = DROP;
-            }
-            if (verdict == DROP && !zab.checks(ip)) {
-                verdict = PASS;
-            }
-            if (verdict == DROP) {
-                zab.punish(ip);
+            terminal = true;
+            data.release();
+            if (!blocked && verdict == RECONNECT) {
+                counts.count(REJOIN);
+                ctx.writeAndFlush(Unpooled.wrappedBuffer(REJOIN_PACKET))
+                        .addListener(ChannelFutureListener.CLOSE);
+            } else {
+                if (!blocked) zab.punish(ip);
                 ctx.close();
-            } else if (verdict == RECONNECT) {
-                ctx.writeAndFlush(Unpooled.wrappedBuffer(RECONNECT_KICK)).addListener(ChannelFutureListener.CLOSE);
-            } else if (verdict == PASS) {
-                pass(ctx);
             }
         }
 
-        private void inspectHandshake(ByteBuf buf) {
-            try {
-                int r = buf.readerIndex();
-                int len = buf.readableBytes();
-                if (len <= 0) return;
-
-                if (buf.getUnsignedByte(r) == 0xFE) {
-                    zab.ping();
-                    zab.motd();
-                    return;
-                }
-
-                int idx = r;
-                int pktLen = 0, bytes = 0;
-                while (bytes < 5 && idx < r + len) {
-                    byte b = buf.getByte(idx++);
-                    pktLen |= (b & 0x7F) << (bytes * 7);
-                    bytes++;
-                    if ((b & 0x80) == 0) break;
-                }
-                if (bytes == 0 || bytes > 5) return;
-
-                int id = 0, idBytes = 0;
-                while (idBytes < 5 && idx < r + len) {
-                    byte b = buf.getByte(idx++);
-                    id |= (b & 0x7F) << (idBytes * 7);
-                    idBytes++;
-                    if ((b & 0x80) == 0) break;
-                }
-                if (idBytes == 0 || idBytes > 5) return;
-
-                if (pktLen == 1 && id == 0) {
-                    zab.motd();
-                    return;
-                }
-                if (pktLen == 9 && id == 1) {
-                    zab.ping();
-                    return;
-                }
-                if (id != 0 || pktLen < 6) return;
-
-                zab.handshake();
-
-                int protoBytes = 0;
-                boolean protoOk = false;
-                while (protoBytes < 5 && idx < r + len) {
-                    byte b = buf.getByte(idx++);
-                    protoBytes++;
-                    if ((b & 0x80) == 0) {
-                        protoOk = true;
-                        break;
-                    }
-                }
-                if (!protoOk) return;
-
-                int strLen = 0, strLenBytes = 0;
-                boolean strLenOk = false;
-                while (strLenBytes < 5 && idx < r + len) {
-                    byte b = buf.getByte(idx++);
-                    strLen |= (b & 0x7F) << (strLenBytes * 7);
-                    strLenBytes++;
-                    if ((b & 0x80) == 0) {
-                        strLenOk = true;
-                        break;
-                    }
-                }
-                if (!strLenOk || strLen < 0 || strLen > 32767) return;
-
-                idx += strLen + 2;
-                if (idx >= r + len) return;
-
-                int nextState = 0, nsBytes = 0;
-                boolean nsOk = false;
-                while (nsBytes < 5 && idx < r + len) {
-                    byte b = buf.getByte(idx++);
-                    nextState |= (b & 0x7F) << (nsBytes * 7);
-                    nsBytes++;
-                    if ((b & 0x80) == 0) {
-                        nsOk = true;
-                        break;
-                    }
-                }
-                if (!nsOk) return;
-
-                if (nextState == 1) {
-                    zab.ping();
-                    zab.motd();
-                } else if (nextState == 2 || nextState == 3) {
-                    zab.login();
-                }
-            } catch (Exception ignored) {
-            }
-        }
-
-        private void inspectNonBlocking(ByteBuf buf) {
-            try {
-                int r = buf.readerIndex();
-                int len = buf.readableBytes();
-                if (len <= 0) return;
-
-                if (state == 0) {
-                    if (buf.getUnsignedByte(r) == 0xFE) {
-                        zab.ping();
-                        zab.motd();
-                        done = true;
-                        return;
-                    }
-                    int idx = r;
-                    int pktLen = 0, bytes = 0;
-                    while (bytes < 5 && idx < r + len) {
-                        byte b = buf.getByte(idx++);
-                        pktLen |= (b & 0x7F) << (bytes * 7);
-                        bytes++;
-                        if ((b & 0x80) == 0) break;
-                    }
-                    if (bytes == 0 || bytes > 5) return;
-
-                    int id = 0, idBytes = 0;
-                    while (idBytes < 5 && idx < r + len) {
-                        byte b = buf.getByte(idx++);
-                        id |= (b & 0x7F) << (idBytes * 7);
-                        idBytes++;
-                        if ((b & 0x80) == 0) break;
-                    }
-                    if (pktLen == 1 && id == 0) {
-                        zab.motd();
-                        done = true;
-                        return;
-                    }
-                    if (pktLen == 9 && id == 1) {
-                        zab.ping();
-                        done = true;
-                        return;
-                    }
-                    if (id != 0 || pktLen < 6) {
-                        done = true;
-                        return;
-                    }
-
-                    zab.handshake();
-
-                    int protoBytes = 0;
-                    boolean protoOk = false;
-                    while (protoBytes < 5 && idx < r + len) {
-                        byte b = buf.getByte(idx++);
-                        protoBytes++;
-                        if ((b & 0x80) == 0) {
-                            protoOk = true;
-                            break;
-                        }
-                    }
-                    if (!protoOk) return;
-
-                    int strLen = 0, strLenBytes = 0;
-                    boolean strLenOk = false;
-                    while (strLenBytes < 5 && idx < r + len) {
-                        byte b = buf.getByte(idx++);
-                        strLen |= (b & 0x7F) << (strLenBytes * 7);
-                        strLenBytes++;
-                        if ((b & 0x80) == 0) {
-                            strLenOk = true;
-                            break;
-                        }
-                    }
-                    if (!strLenOk || strLen < 0 || strLen > 32767) return;
-
-                    idx += strLen + 2;
-                    if (idx >= r + len) return;
-
-                    int nextState = 0, nsBytes = 0;
-                    boolean nsOk = false;
-                    while (nsBytes < 5 && idx < r + len) {
-                        byte b = buf.getByte(idx++);
-                        nextState |= (b & 0x7F) << (nsBytes * 7);
-                        nsBytes++;
-                        if ((b & 0x80) == 0) {
-                            nsOk = true;
-                            break;
-                        }
-                    }
-                    if (!nsOk) return;
-
-                    if (nextState == 1) {
-                        state = 1;
-                        zab.ping();
-                    } else if (nextState == 2 || nextState == 3) {
-                        state = 2;
-                    } else {
-                        done = true;
-                        return;
-                    }
-
-                    int nextPkt = r + bytes + pktLen;
-                    if (nextPkt < r + len) {
-                        inspectSecondPacket(buf, nextPkt, r + len);
-                    }
-                    return;
-                }
-
-                if (state == 1 || state == 2) {
-                    inspectSecondPacket(buf, r, r + len);
-                }
-            } catch (Exception ignored) {
-                done = true;
-            }
-        }
-
-        private void inspectSecondPacket(ByteBuf buf, int start, int limit) {
-            if (start >= limit) return;
-            int idx = start;
-            int pktLen = 0, bytes = 0;
-            while (bytes < 5 && idx < limit) {
-                byte b = buf.getByte(idx++);
-                pktLen |= (b & 0x7F) << (bytes * 7);
-                bytes++;
-                if ((b & 0x80) == 0) break;
-            }
-            if (bytes == 0 || bytes > 5) return;
-
-            int id = 0, idBytes = 0;
-            while (idBytes < 5 && idx < limit) {
-                byte b = buf.getByte(idx++);
-                id |= (b & 0x7F) << (idBytes * 7);
-                idBytes++;
-                if ((b & 0x80) == 0) break;
-            }
-
-            if (state == 2) {
-                zab.login();
-                done = true;
-            } else if (state == 1) {
-                if (id == 0) {
-                    zab.motd();
-                }
-                done = true;
-            }
-        }
-
-        private void pass(ChannelHandlerContext ctx) {
-            if (timeout != null) {
-                timeout.cancel(false);
-            }
-            ByteBuf out = held;
+        private void pass(ChannelHandlerContext ctx, ByteBuf data) {
+            terminal = true;
+            ByteBuf first = held;
             held = null;
             ctx.pipeline().remove(this);
-            if (out != null) {
-                ctx.fireChannelRead(out);
+            counts.count(PASSED);
+            if (first != null) {
+                if (passive) first.release();
+                else ctx.fireChannelRead(first);
+            }
+            if (data != null) {
+                if (data.isReadable()) ctx.fireChannelRead(data);
+                else data.release();
             }
         }
 
-        private int varInt(int at, int limit) {
+        private int varInt(ByteBuf b, int at, int limit) {
             int v = 0;
-            for (int i = 0; i < 5; i++) {
-                if (at + i >= limit) {
-                    return 0;
-                }
-                byte b = held.getByte(at + i);
-                v |= (b & 0x7F) << (7 * i);
-                if (b >= 0) {
-                    vi = v;
-                    return i + 1;
+            for (int n = 0; n < 5; n++) {
+                if (at + n >= limit) return 0;
+                byte x = b.getByte(at + n);
+                v |= (x & 127) << (7 * n);
+                if (x >= 0) {
+                    value = v;
+                    return n + 1;
                 }
             }
             return -1;
         }
 
-        private int parse() {
-            int len = held.writerIndex();
-            if (len == 0) {
-                return WAIT;
-            }
-            if (state == 0 && pos == 0 && held.getUnsignedByte(0) == 0xFE && (len == 1 || held.getByte(1) == 0x01)) {
-                zab.ping();
-                zab.motd();
+        private int parse(ByteBuf b) {
+            int len = b.writerIndex();
+            if (len == 0) return WAIT;
+            // Legacy server-list ping. A multi-byte frame length may also start with FE.
+            if (state == 0
+                    && b.getUnsignedByte(0) == 254
+                    && (len == 1
+                            || (b.getUnsignedByte(1) == 1
+                                    && (len == 2 || b.getUnsignedByte(2) == 250)))) {
+                classified = true;
+                counts.count(STATUS);
+                counts.count(MOTD);
                 return PASS;
             }
-            while (true) {
-                int n = varInt(pos, len);
-                if (n == 0) {
-                    return WAIT;
-                }
-                int size = vi;
-                if (n < 0 || size <= 0 || size > MAX_BUFFER) {
-                    return DROP;
-                }
-                int start = pos + n;
-                int end = start + size;
-                if (end > len) {
-                    return WAIT;
-                }
-                n = varInt(start, end);
-                if (n <= 0) {
-                    return DROP;
-                }
-                int id = vi;
-                int at = start + n;
-
+            for (; ; ) {
+                int n = varInt(b, pos, len);
+                if (n == 0) return WAIT;
+                if (n < 0 || value <= 0 || value > MAX) return DROP;
+                int start = pos + n, end = start + value;
+                if (end > len) return WAIT;
+                n = varInt(b, start, end);
+                if (n <= 0) return DROP;
+                int id = value, at = start + n;
                 if (state == 1) {
                     if (id == 0) {
-                        zab.motd();
+                        counts.count(MOTD);
                         return PASS;
                     }
-                    if (id == 1) {
-                        return PASS;
-                    }
-                    return DROP;
+                    return id == 1 ? PASS : DROP;
                 }
                 if (state == 2) {
-                    zab.login();
-                    if (id != 0 || !validName(at, end)) {
-                        return DROP;
+                    if (id != 0) return DROP;
+                    counts.count(START);
+                    n = varInt(b, at, end);
+                    if (n <= 0 || value < 1 || value > 16 || at + n + value > end) return DROP;
+                    for (int i = 0; i < value; i++) {
+                        int c = b.getUnsignedByte(at + n + i);
+                        if (!(c == '_'
+                                || (c >= 'a' && c <= 'z')
+                                || (c >= 'A' && c <= 'Z')
+                                || (c >= '0' && c <= '9')
+                                || (i == 0 && (c == '.' || c == '*')))) return DROP;
                     }
-                    return zab.checks(ip) && zab.needsReconnect(ip) ? RECONNECT : PASS;
+                    return !blocked && !passive && zab.needsReconnect(ip) ? RECONNECT : PASS;
                 }
-
-                if (id != 0) {
-                    return DROP;
-                }
-                n = varInt(at, end);
-                if (n <= 0) {
-                    return DROP;
-                }
-                at += n;
-                n = varInt(at, end);
-                if (n <= 0 || vi < 0 || vi > 32767) {
-                    return DROP;
-                }
-                at += n + vi + 2;
-                n = varInt(at, end);
-                if (n <= 0 || at + n != end) {
-                    return DROP;
-                }
-                if (vi == 1) {
-                    state = 1;
-                    zab.handshake();
-                    zab.ping();
-                } else if (vi == 2 || vi == 3) {
-                    state = 2;
-                    zab.handshake();
-                } else {
-                    return DROP;
-                }
+                if (id != 0) return DROP;
+                n = varInt(b, at, end);
+                if (n <= 0) return DROP;
+                at += n; // Protocol ID is deliberately version-independent.
+                n = varInt(b, at, end);
+                if (n <= 0 || value < 0 || value > MAX) return DROP;
+                at += n + value + 2;
+                n = varInt(b, at, end);
+                if (n <= 0 || at + n != end || value < 1 || value > 3) return DROP;
+                state = value == 1 ? 1 : 2;
+                classified = true;
+                counts.count(HANDSHAKE);
+                counts.count(state == 1 ? STATUS : LOGIN);
                 pos = end;
+                // For rejected clients the same parser can still count a split follow-up
+                // packet. The dedicated inspection budget and short deadline bound this wait.
             }
-        }
-
-        private boolean validName(int at, int end) {
-            int n = varInt(at, end);
-            if (n <= 0) {
-                return false;
-            }
-            int nameLen = vi;
-            at += n;
-            if (nameLen < 1 || nameLen > 16 || at + nameLen > end) {
-                return false;
-            }
-            for (int i = 0; i < nameLen; i++) {
-                int c = held.getByte(at + i);
-                boolean ok = c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-                        || (i == 0 && (c == '.' || c == '*'));
-                if (!ok) {
-                    return false;
-                }
-            }
-            return true;
         }
     }
 }

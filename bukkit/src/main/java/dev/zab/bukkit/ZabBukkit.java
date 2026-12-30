@@ -16,7 +16,6 @@ import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerKickEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.plugin.java.JavaPlugin;
-import org.bukkit.scheduler.BukkitTask;
 
 import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
@@ -31,15 +30,12 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
-import java.util.logging.Filter;
-import java.util.logging.Handler;
-import java.util.logging.Logger;
 
 public final class ZabBukkit extends JavaPlugin implements Listener, TabExecutor {
     private Zab zab;
     private NettyHook hook;
     private Collection<?> listeners;
-    private BukkitTask injector;
+    private boolean discoveryWarning;
     private BiConsumer<Player, String> bar;
     private final Set<UUID> viewersBottom = ConcurrentHashMap.newKeySet();
     private final Set<UUID> viewersTop = ConcurrentHashMap.newKeySet();
@@ -65,7 +61,7 @@ public final class ZabBukkit extends JavaPlugin implements Listener, TabExecutor
                 () -> {
                     int p = getConfig().getInt("antiafk-port", 0);
                     return p > 0 ? p : getServer().getPort();
-                });
+                }, getConfig().getInt("max-tracked-ips", 0), getConfig().getInt("max-pending-handshakes", 0));
         zab.setMode(getConfig().getString("blacklist-mode", getConfig().getBoolean("peak-mode", false) ? "peak" : "on"));
         zab.start();
         zab.getAntiAfk().setPassword(getConfig().getString("antiafk-password", ""));
@@ -80,30 +76,20 @@ public final class ZabBukkit extends JavaPlugin implements Listener, TabExecutor
             zab.getAntiAfk().setTargetVersion(Bukkit.getBukkitVersion());
         }
 
-        Filter logFilter = record -> {
-            String m = record.getMessage();
-            Throwable t = record.getThrown();
-            return !(m != null && m.contains("Unexpected packet received during login process"))
-                    && !(t != null && t.getMessage() != null && t.getMessage().contains("Unexpected packet received during login process"));
-        };
-        for (Handler h : Logger.getLogger("").getHandlers()) {
-            h.setFilter(logFilter);
-        }
-
         getServer().getPluginManager().registerEvents(this, this);
         if (getCommand("zab") != null) {
             getCommand("zab").setExecutor(this);
             getCommand("zab").setTabCompleter(this);
         }
-        injector = getServer().getScheduler().runTaskTimer(this, this::inject, 1, 100);
+        getServer().getScheduler().runTaskTimer(this, this::inject, 1, 100);
         getServer().getScheduler().runTaskTimer(this, this::refresh, 2, 2);
     }
 
     @Override
     public void onDisable() {
         getServer().getScheduler().cancelTasks(this);
-        hook.eject();
-        zab.stop();
+        if (hook != null) hook.eject();
+        if (zab != null) zab.stop();
         if (topBossBar != null) {
             try {
                 topBossBar.getClass().getMethod("removeAll").invoke(topBossBar);
@@ -119,18 +105,14 @@ public final class ZabBukkit extends JavaPlugin implements Listener, TabExecutor
             if (listeners == null) {
                 listeners = findListeners();
             }
-            if (listeners == null) {
-                getLogger().warning("Could not find server network listeners.");
-                injector.cancel();
-                return;
-            }
+            if (listeners == null || listeners.isEmpty()) throw new IllegalStateException("No server listeners");
             int count = hook.inject(listeners);
-            if (count > 0) {
-                getLogger().info("Injected listener hook into " + count + " channel(s).");
-            }
+            if (count > 0) getLogger().info("Requested ZAB on " + count + " listener(s). Check /zab stats.");
+            discoveryWarning = false;
         } catch (ReflectiveOperationException | RuntimeException err) {
-            getLogger().warning("Hook injection failed: " + err.getMessage());
-            injector.cancel();
+            if (!discoveryWarning) getLogger().warning("ZAB listener unavailable, retrying: " + err.getMessage());
+            discoveryWarning = true;
+            listeners = null;
         }
     }
 
@@ -349,7 +331,7 @@ public final class ZabBukkit extends JavaPlugin implements Listener, TabExecutor
             }
             Player p = (Player) sender;
             UUID id = p.getUniqueId();
-            boolean top = args.length > 1 && args[1].equalsIgnoreCase("top");
+            boolean top = args.length > 1 ? args[1].equalsIgnoreCase("top") : viewersTop.contains(id);
 
             boolean wasTop = viewersTop.remove(id);
             if (wasTop && topBossBar != null) {

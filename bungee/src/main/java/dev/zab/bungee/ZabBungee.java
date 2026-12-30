@@ -33,15 +33,11 @@ import java.nio.file.Files;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.Iterator;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
-import java.util.logging.Filter;
-import java.util.logging.Handler;
-import java.util.logging.Logger;
 
 public final class ZabBungee extends Plugin implements Listener {
     private static final int BAR_ADD = 0, BAR_REMOVE = 1, BAR_TITLE = 3;
@@ -92,7 +88,7 @@ public final class ZabBungee extends Plugin implements Listener {
                         }
                     }
                     return 25565;
-                });
+                }, cfg.getInt("max-tracked-ips", 0), cfg.getInt("max-pending-handshakes", 0));
         zab.setMode(cfg.getString("blacklist-mode", cfg.getBoolean("peak-mode", false) ? "peak" : "on"));
         zab.start();
         zab.getAntiAfk().setPassword(cfg.getString("antiafk-password", ""));
@@ -104,20 +100,11 @@ public final class ZabBungee extends Plugin implements Listener {
         } else {
             detectBackendVersion();
         }
-        Filter logFilter = record -> {
-            String m = record.getMessage();
-            Throwable t = record.getThrown();
-            return !(m != null && m.contains("Unexpected packet received during login process"))
-                    && !(t != null && t.getMessage() != null && t.getMessage().contains("Unexpected packet received during login process"));
-        };
-        getProxy().getLogger().setFilter(logFilter);
-        for (Handler h : Logger.getLogger("").getHandlers()) {
-            h.setFilter(logFilter);
-        }
 
         getProxy().getPluginManager().registerListener(this, this);
         getProxy().getPluginManager().registerCommand(this, new ZabCommand());
-        getProxy().getScheduler().schedule(this, this::inject, 0, 5, TimeUnit.SECONDS);
+        // The proxy binds its listeners after enabling plugins. Retry quickly on startup.
+        getProxy().getScheduler().schedule(this, this::inject, 50, 250, TimeUnit.MILLISECONDS);
         getProxy().getScheduler().schedule(this, this::refresh, 100, 100, TimeUnit.MILLISECONDS);
     }
 
@@ -138,26 +125,28 @@ public final class ZabBungee extends Plugin implements Listener {
         viewersTop.clear();
     }
 
-    private void inject() {
-        if (hookFailed) {
-            return;
-        }
+    private long nextCheck;
+    private int discoveryRetries;
+    private synchronized void inject() {
+        long now = System.nanoTime();
+        if (nextCheck != 0 && now - nextCheck < 0) return;
         try {
             if (listeners == null) {
                 listeners = findListeners();
             }
-            if (listeners == null) {
-                getLogger().warning("Could not find proxy network listeners.");
-                hookFailed = true;
-                return;
-            }
+            if (listeners == null || listeners.isEmpty()) throw new IllegalStateException("No proxy listeners");
             int count = hook.inject(listeners);
-            if (count > 0) {
-                getLogger().info("Injected listener hook into " + count + " channel(s).");
-            }
+            if (count > 0) getLogger().info("Requested ZAB on " + count + " listener(s). Check /zab stats.");
+            hookFailed = false;
+            discoveryRetries = 0;
+            nextCheck = now + TimeUnit.SECONDS.toNanos(5);
         } catch (IllegalAccessException | RuntimeException err) {
-            getLogger().warning("Hook injection failed: " + err.getMessage());
-            hookFailed = true;
+            if (++discoveryRetries >= 4 && !hookFailed) {
+                getLogger().warning("ZAB listener unavailable, retrying: " + err.getMessage());
+                hookFailed = true;
+            }
+            if (hookFailed) nextCheck = now + TimeUnit.SECONDS.toNanos(5);
+            listeners = null;
         }
     }
 
@@ -299,7 +288,8 @@ public final class ZabBungee extends Plugin implements Listener {
             }
             ProxiedPlayer p = (ProxiedPlayer) sender;
             UUID id = p.getUniqueId();
-            boolean top = args.length > 1 && args[1].toLowerCase(Locale.ROOT).equals("top");
+            boolean top = args.length > 1 ? args[1].equalsIgnoreCase("top") : viewersTop.containsKey(id);
+            if (top && p.getPendingConnection().getVersion() < 107) top = false;
 
             UUID bar = viewersTop.remove(id);
             if (bar != null) {

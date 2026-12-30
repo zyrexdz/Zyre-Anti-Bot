@@ -1,7 +1,11 @@
 # Zyre Anti Bot (ZAB)
 
-# Startup blacklist mode: on (standard high-burst), peak (instant spike analyzer), barely, or off
+# on = normal, peak/barely = longer rejected inspection, off = passive monitoring
 blacklist-mode: "on"
+
+# Auto-size these budgets from JVM heap and CPUs. Use 0 for automatic sizing.
+max-tracked-ips: 0
+max-pending-handshakes: 0
 
 # Connections a single IP can open per second before it gets blacklisted.
 max-connections-per-ip: 6
@@ -15,7 +19,7 @@ attack-end-seconds: 10
 attack-verify: true
 # Smallest peak that gets announced in chat.
 min-peak: 3
-# Never blocked. Add your proxy / TCPShield / playit IPs here if you use one in front of this server.
+# Only trust infrastructure you control. Run ZAB at the public listener for per-player limits.
 trusted-ips:
   - 127.0.0.1
 

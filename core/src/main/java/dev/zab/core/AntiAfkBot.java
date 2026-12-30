@@ -35,7 +35,7 @@ public final class AntiAfkBot {
     private volatile String lastStatus = "\u00a7cOffline";
     private int targetPort;
     private String targetHost = "127.0.0.1";
-    private volatile int targetProtocol = 754;
+    private volatile int targetProtocol;
     private volatile String password = "";
 
     public AntiAfkBot(Consumer<String> logger, IntSupplier defaultPortSupplier) {
@@ -116,8 +116,11 @@ public final class AntiAfkBot {
             boolean fastReconnect = false;
             try {
                 lastStatus = "\u00a7eConnecting (" + protocolToVersion(targetProtocol) + ")\u2026";
-                int detectedProto = pingProtocol(targetHost, targetPort);
-                int protocol = targetProtocol > 0 ? targetProtocol : (detectedProto > 0 ? detectedProto : 754);
+                int protocol = targetProtocol;
+                if (protocol <= 0) {
+                    protocol = pingProtocol(targetHost, targetPort);
+                    if (protocol <= 0) protocol = 754;
+                }
 
                 socket = new Socket();
                 socket.connect(new InetSocketAddress(targetHost, targetPort), 5000);
@@ -137,7 +140,9 @@ public final class AntiAfkBot {
 
                 ByteArrayOutputStream lsb = new ByteArrayOutputStream();
                 writeString(lsb, "ZABAFK");
-                if ((protocol >= 759 && protocol <= 760) || protocol >= 764) {
+                if (protocol == 759 || protocol == 760) lsb.write(0); // No profile key
+                if (protocol >= 760 && protocol < 764) lsb.write(0); // Optional UUID absent
+                if (protocol >= 764) {
                     ByteBuffer bb = ByteBuffer.allocate(16);
                     UUID u = UUID.nameUUIDFromBytes("ZABAFK".getBytes(StandardCharsets.UTF_8));
                     bb.putLong(u.getMostSignificantBits());
@@ -358,11 +363,13 @@ public final class AntiAfkBot {
         } catch (NumberFormatException ignored) {
         }
         switch (ver) {
+            case "1.7.2": case "1.7.3": case "1.7.4": case "1.7.5": return 4;
+            case "1.7.6": case "1.7.7": case "1.7.8": case "1.7.9": case "1.7.10": return 5;
             case "1.8": case "1.8.8": case "1.8.9": return 47;
             case "1.9": return 107;
             case "1.9.1": return 108;
             case "1.9.2": return 109;
-            case "1.9.4": return 110;
+            case "1.9.3": case "1.9.4": return 110;
             case "1.10": case "1.10.1": case "1.10.2": return 210;
             case "1.11": return 315;
             case "1.11.1": case "1.11.2": return 316;
@@ -403,6 +410,10 @@ public final class AntiAfkBot {
             case "1.21.5": return 770;
             case "1.21.6": return 771;
             case "1.21.7": case "1.21.8": return 772;
+            case "1.21.9": case "1.21.10": return 773;
+            case "1.21.11": return 774;
+            case "26.4": return 778;
+            case "26.4.1": return 779;
             case "26.1": case "1.26.1": return 775;
             case "26.2": case "1.26.2": return 776;
             case "26.3": case "1.26.3": return 777;
@@ -426,6 +437,11 @@ public final class AntiAfkBot {
     }
 
     public static String protocolToVersion(int proto) {
+        if (proto <= 0) return "auto";
+        if (proto == 779) return "26.4.1";
+        if (proto == 778) return "26.4";
+        if (proto == 774) return "1.21.11";
+        if (proto == 773) return "1.21.9/10";
         if (proto == 777) return "26.3";
         if (proto == 776) return "26.2";
         if (proto == 775) return "26.1";
